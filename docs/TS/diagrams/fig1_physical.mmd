@@ -1,0 +1,31 @@
+graph TB
+    subgraph "Kubernetes-кластер"
+        direction TB
+        subgraph "CPU-узлы"
+            FE[Фронтенд]
+            API[API-сервер]
+            DB[(База данных)]
+            Q[Очередь задач]
+        end
+        subgraph "GPU-узлы"
+            W1[ML-воркер 1]
+            W2[ML-воркер 2]
+        end
+    end
+    subgraph "ЭКХ"
+        direction TB
+        S3[(Объектное хранилище<br/>изображения)]
+        META[(Метаданные, описания,<br/>параметры, версии)]
+    end
+    U[Пользователь] -->|HTTPS| FE
+    FE --> API
+    API --> Q
+    Q --> W1 & W2
+    W1 & W2 --> S3
+    W1 & W2 --> META
+    API --> DB
+    API --> S3
+    API --> META
+
+    style S3 fill:#e8f5e9,stroke:#388e3c
+    style META fill:#e8f5e9,stroke:#388e3c

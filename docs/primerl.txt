@@ -1,0 +1,770 @@
+Entrypoints
+​
+RL
+The main usecase of PRIME-RL is RL training. Three main abstractions facilitate RL training: the orchestrator, the trainer, and the inference service.
+Architecture
+​
+Orchestrator
+The orchestrator is a lightweight CPU process that handles the core data and scheduling logic, serving as an intermediary between the trainer and inference service with bidirectional relays. In one direction, it collects rollouts from the inference server, assembles them into packed batches, and dispatches them to the trainer; in the other direction, it relays updated model weights from the trainer to the inference service. The orchestrator utilizes verifiers environments to abstract multi-turn rollout generation and scoring, leveraging async OpenAI-compatible inference clients.
+​
+Trainer
+The trainer is responsible for producing an updated policy model given rollouts and advantages. We use FSDP2 as the backend with compatibility for any HuggingFace (HF) model. For some models we also provide custom implementations, mostly for performance reasons. FSDP shards model parameters, gradients, and optimizer states, allowing training large models with data parallelism and minimal GPU memory footprint. We support a variety of popular training objectives, such as GRPO, GSPO, OPO, RLOO and CISPO. The trainer is inspired by torchtitan and relies on native PyTorch features to implement advanced parallelism techniques, such as tensor, context or expert parallelism.
+​
+Inference
+The inference service in its simplest form is a standard OpenAI-compatible server with a vLLM backend. The API specification is extended with two custom endpoints to enable updating the server with the latest policy: update_weights is used to reload model weights from a HF-compatible checkpoint on disk, and reload_weights is used to reset the weights to the base model in between experiments. Otherwise, we rely on vLLM’s optimized kernels, parallelism strategies, and scheduling for fast rollout generation. Given the disaggregated nature of the service architecture, it can be directly extended to include multiple engines with a shared request pool, allowing operation across multiple clusters and straightforward integration of alternative inference engines (e.g. SGLang, Tokasaurus). We also heavily rely on native data parallelism in vLLM (also available in SGLang) for orchestrating the fleet of nodes dedicated to inference.
+​
+RL
+For doing RL training all components need to be started. One can do this manually:
+uv run inference ...
+uv run orchestrator ...
+uv run trainer ...
+Or, alternatively on a single node, use the rl entrypoint to start all components.
+uv run rl \
+    --trainer @ path/to/train.toml \
+    --orchestrator @ path/to/orch.toml \
+    --inference @ path/to/infer.toml \
+    ...
+For more details on multi-node deployment options, see the deployment documentation and see the examples for concrete training configurations. To see all available configuration options, run uv run rl --help.
+​
+SFT
+We provide a fairly straight-forward SFT trainer which is capable of fine-tuning any conversational model on multi-turn conversation with tool calling. It shares a lot of components with the RL trainer, such as the modeling code, parallelism techniques, checkpoint format, logger, etc. which ensures a seemless post-training workflow.
+To start an SFT training, you need to prepare a dataset in prompt-completion format (we do not support any other format). Single-turn fine-tuning should be compatible with the chat templates of most models. However, to properly handle loss masking, we require that the tokenizer’s chat template satisfies a prefix property: the tokenization of any conversation prefix must be a prefix of the tokenization of the full conversation. For instance, tokenizing message 1 should yield a token sequence that forms a prefix of tokenizing messages 1 and 2, which in turn should be a prefix of tokenizing messages 1, 2, 3, and so forth. An example of a chat template that does not satisfy this property is Qwen3’s chat template, as it strips away past think sections.
+On a single GPU, start the training with the sft entrypoint
+uv run sft ...
+If you have access to multiple GPUs, use torchrun with --nproc-per-node to start the training.
+uv run torchrun --nproc-per-node 8 src/prime_rl/trainer/sft/train.py ...
+For more details on multi-node deployment options, see the deployment documentation and see the examples for concrete training configurations. To see all available configuration options, run uv run sft --help.
+​
+Evals
+You can eval any verifiers environment against API models, local models and checkpoints from an SFT or RL training using the eval entrypoint.
+We recommned using the vf-eval entrypoint for debugging and developing an environment and the PRIME-RL eval entrypoint for production-grade workloads, as it has more advanced features such as multi-environment evaluation, saving results to the Environments Hub, and scales better to custom multi-node inference deployments.
+By default, the entrypoint uses the OpenAI API with gpt-4.1-mini to provide a smooth out-of-the-box experience without requiring a vLLM server.
+To check all available configuration options, run uv run eval --help.
+​
+API Models
+By default, the entrypoint uses the OpenAI API. First, set the API key as an environment variable:
+export OPENAI_API_KEY=...
+​
+Single Environment
+uv run eval @ configs/debug/eval/single_env.toml
+​
+Multiple Environments
+uv run eval @ configs/debug/eval/multi_env.toml
+​
+Local Models
+To use a different API, or custom inference deployment, override the client and model configuration. For example, for a bare vLLM server, run:
+uv run eval \
+  @ configs/debug/eval/local_model.toml \
+  --client.base-url http://localhost:8000/v1 \
+  --model.name <model-name>
+​
+Checkpoints
+To evaluate a training checkpoints, start an inference server with the model being the base model that you started training from and specify the directory containing the weight checkpoints with --weights-dir.
+uv run inference --model.name <model-name>
+uv run eval \
+  @ configs/debug/eval/single_env.toml \
+  --client.base-url http://localhost:8000/v1 \
+  --model.name <model-name> \
+  --weights-dir outputs/weights
+By default, this will evaluate the base model and all step checkpoints found in the weights directory. To skip evaling the base model, set --no-eval-base and to evaluate only specific steps, set --steps as a comma-separated list of integers representing the steps to evaluate. For example,
+​
+Synthetic Data
+You can generate synthetic data in any verifiers environment using the synthesize entrypoint. The entrypoint shares configuration with evals (ModelConfig, ClientConfig, SamplingConfig, and EnvConfig), making it easy to generate data using the same models and sampling settings as your evaluations.
+The synthesize entrypoint supports single-turn, multi-turn, and tool-calling environments, and can generate data across multiple environments in parallel. It automatically parses reasoning content from model responses (configurable via --reasoning-field, defaults to reasoning_content), and saves data in append mode using the same schema as verifiers, making it straightforward to convert to SFT datasets. The entrypoint is robust to errors during generation, scoring, or saving—failed groups are simply dropped. Environments specified in the format {env_org}/{env_id} are automatically installed, similar to the RL entrypoint.
+By default, the entrypoint uses the OpenAI API with gpt-4.1-mini (also the default for evals) to provide a smooth out-of-the-box experience without requiring a vLLM server. Make sure to set your API key as an environment variable
+export OPENAI_API_KEY=...
+To check all available configuration options, run uv run synthesize --help.
+​
+Single-Turn Environments
+Generate synthetic data in a single-turn environment (e.g., gsm8k):
+uv run synthesize @ configs/debug/synthesize/single_turn.toml
+By default, the entrypoint parses and saves the reasoning_content field from raw responses, as returned by vLLM when a reasoning parser is set. This behavior can be configured to handle different APIs:
+uv run synthesize @ configs/debug/synthesize/single_turn.toml --reasoning-field reasoning
+​
+Multiple Environments
+Generate synthetic data across multiple environments (e.g., gsm8k and hendrycks-math):
+uv run synthesize @ configs/debug/synthesize/multi_env.toml
+​
+Multi-Turn Environments
+Generate synthetic data in a multi-turn environment (e.g., alphabet-sort):
+uv run synthesize @ configs/debug/synthesize/multi_turn.toml
+​
+Multi-Turn Environments with Tool Calls
+Generate synthetic data in a multi-turn environment with tool calls (e.g., wiki-search):
+uv run synthesize @ configs/debug/synthesize/multi_turn_tool_call.toml
+
+
+Configs
+We use pydantic-settings with some custom functionality for configuring runs. We support the following sources, in this order of precedence:
+Command-line arguments: Pass (nested) arguments as --key.subkey value to the script. For example, to set the model name, set --model.name <model-name>
+Config files: You can pass TOML config files using the @ prefix. For example, to set a config, run uv run inference @ path/to/config.toml. (You have to leave a space between the @ and the config file)
+Environment variables: You can set environment variables to override the config values. All environment variables must be prefixed with PRIME_ and use the __ delimiter to nest the keys. For example, to set the model name you can run export PRIME_MODEL__NAME=Qwen/Qwen3-0.6B.
+Defaults: For almost all config arguments, we have a default value which will be used if no other source is provided.
+In general we recommend setting configurations via config files to define reproducible experiments and use command-line arguments to override the config values to run variants of the same experiment. Environment variables are usually only used in production settings to communicate with the Prime Protocol worker. In most cases, you should not need to use environment variables.
+The precedence order will be important if multiple sources try to configure the same argument. For example, in the following command, all sources will define a model name
+# qwen8b.toml
+[model]
+name = "Qwen/Qwen3-8B"
+# qwen14b.toml
+[model]
+name = "Qwen/Qwen-14B"
+PRIME_MODEL__NAME=Qwen/Qwen3-4B uv run ... @ qwen8b.toml @ qwen14b.toml --model.name Qwen/Qwen3-32B
+In this example, the CLI argument --model.name Qwen/Qwen3-32B will take precendence and the script will use Qwen/Qwen3-32B as the model name. If the CLI argument wasn’t set, then the second config file would take precedence and the script would use Qwen/Qwen-14B as the model name. If the second config file wasn’t set, then the first config file would take precedence and the script would use Qwen/Qwen3-8B as the model name. Finally, if the first config file wasn’t set, then the environment variable would take precedence and the script would use Qwen/Qwen-4B as the model name. If the environment variable wasn’t set, then the default value would be used and the script would use Qwen/Qwen3-0.6B as the model name
+
+Environments
+PRIME-RL can train and evaluate in any verifiers environments. To train in a new environment, simply install it from the Environment Hub or install a local environment.
+​
+Installation
+You can explore the installation options using
+prime env info <owner>/<name>
+To install an environment temporarily
+prime env install <owner>/<name>
+# Or: uv pip install <name> --extra-index-url https://hub.primeintellect.ai/<owner>/simple/
+To install a local environment
+uv pip install -e path/to/env
+To verify your installation
+uv run python -c "import <name>"
+For more details on environments, see our Environments Hub documentation here.
+
+
+Async
+PRIME-RL implements asynchronous off-policy training, instead of the traditional synchronous on-policy training. This means that we allow inference to generate rollouts from a stale policy up to 
+k
+k (in the code we call this max_async_level) steps ahead of the trainer. With k=1 and trainer and inference step timings being equal, this allows to run without any idle time on either the trainer or inference. By default, we set k=2 to allow overlap with a weight broadcast over the Internet, which is needed for decentralized training.
+Two-Step Off-Policy Training
+​
+Loss Objective
+We adopt a loss objective capable of handling the natural distribution shift caused by the off-policy nature of the training. By default, we use a token-level loss variant of the AIPO training objective introduced in Llama-RL, but omit the entropy and KL loss terms.
+At each step, we sample 
+N
+N prompts from our dataset. For each prompt 
+x
+x, we sample a group of rollouts 
+{
+y
+i
+}
+i
+=
+1
+G
+{y 
+i
+​
+ } 
+i=1
+G
+​
+  and use a verifier to assign scores 
+s
+i
+s 
+i
+​
+  to each 
+y
+i
+y 
+i
+​
+ . Then, the optimization objective is given by
+J
+AIPO
+(
+θ
+)
+=
+1
+∑
+j
+=
+1
+N
+∑
+i
+=
+1
+G
+∣
+y
+i
+(
+j
+)
+∣
+∑
+j
+=
+1
+N
+∑
+i
+=
+1
+G
+∑
+t
+=
+1
+∣
+y
+i
+(
+j
+)
+∣
+min
+⁡
+(
+π
+(
+y
+i
+,
+t
+(
+j
+)
+∣
+x
+j
+,
+y
+i
+,
+<
+t
+(
+j
+)
+)
+μ
+(
+y
+i
+,
+t
+(
+j
+)
+∣
+x
+j
+,
+y
+i
+,
+<
+t
+(
+j
+)
+)
+,
+δ
+)
+A
+^
+i
+,
+t
+(
+j
+)
+J 
+AIPO
+​
+ (θ)= 
+∑ 
+j=1
+N
+​
+ ∑ 
+i=1
+G
+​
+ ∣y 
+i
+(j)
+​
+ ∣
+1
+​
+  
+j=1
+∑
+N
+​
+  
+i=1
+∑
+G
+​
+  
+t=1
+∑
+∣y 
+i
+(j)
+​
+ ∣
+​
+ min( 
+μ(y 
+i,t
+(j)
+​
+ ∣x 
+j
+​
+ ,y 
+i,<t
+(j)
+​
+ )
+π(y 
+i,t
+(j)
+​
+ ∣x 
+j
+​
+ ,y 
+i,<t
+(j)
+​
+ )
+​
+ ,δ) 
+A
+^
+  
+i,t
+(j)
+​
+ 
+where 
+μ
+μ refers to the policy that generated the rollout, 
+π
+π refers to the current policy, 
+A
+^
+i
+,
+t
+A
+^
+  
+i,t
+​
+  is the token-level advantage, and 
+δ
+δ is the importance sampling clipping ratio.
+​
+Step Semantics
+PRIME-RL uses a global training step 
+n
+=
+1
+,
+2
+,
+3
+,
+…
+n=1,2,3,… that is used to tag artifacts:
+Trainer: Produces policy 
+π
+n
+π 
+n
+​
+  with weights 
+θ
+n
+θ 
+n
+​
+  from rollouts 
+(
+x
+n
+,
+y
+n
+)
+(x 
+n
+​
+ ,y 
+n
+​
+ )
+Inference: Produces rollouts 
+(
+x
+n
+,
+y
+n
+)
+(x 
+n
+​
+ ,y 
+n
+​
+ ) from policy 
+π
+m
+a
+x
+(
+0
+,
+n
+−
+k
+)
+π 
+max(0,n−k)
+​
+ 
+Here, 
+k
+k is the max_async_level parameter, which defaults to 2. Note that we use 0-indexed steps to cleanly indicate that at each step, the divergence off-policy gap is at most 
+k
+k steps.
+
+
+Logging
+​
+Loguru
+We log to console and files using loguru using a global logger instance. Each entrypoint should call setup_logger exactly once at the beginning of execution. Afterwards, all components can log using the global logger instance. For more details on loguru, see the documentation. All logs are written into {output_dir}/logs and for RL training we recommend viewing logs by streaming the file logs into tmux panes, as set up by the tmux.sh script.
+​
+Torchrun
+For multi-node training, we use torchrun to set up distributed training. Because torchrun is SPMD, all ranks are logging to console and file at the same time. To only view the logs from the master rank, you can use the --local-ranks-filter flag.
+For example, to only view the logs from the master rank when training on a full node
+uv run torchrun \
+  --local-ranks-filter 0 \
+  --nproc-per-node 8 \
+  ...
+In addition to the loguru file logs you can also use the --log-dir and --redirects and --tee flags to redirect the console logs to files.
+uv run torchrun \
+  --local-ranks-filter 0 \
+  --nproc-per-node 8 \
+  --log-dir outputs/torchrun \
+  --redirects 3 \
+  --tee 3 \
+  ...
+This will redirect the console logs to outputs/torchrun/{rdzv_id}/attempt_0/{rank}/{stdout,stderr}.log.
+​
+W&B
+For most runs we recommend logging to W&B. Before enabling W&B, make sure that you have an account and are logged in.
+uv run wandb login
+# Or set `export WANDB_API_KEY=...`
+​
+SFT
+Logging to W&B is disabled by default. Enable the default configuration with --wandb
+uv run sft ... --wandb
+This will log to the prime-rl project with a random run name. You can specify which project and name to log to
+uv run sft ... --wandb.project my-project --wandb.name my-run
+The same settings also work for multi-node training with torchrun. Note, that we only log global metrics from the master rank (e.g. the all-reduced loss)
+uv run torchrun --nproc-per-node 8 ...  --wandb
+​
+RL
+For RL training, both the trainer and orchestrator log to W&B as separate runs. Again, logging to W&B is disabled by default. Enable the default configuration with --wandb
+uv run rl ... --wandb
+This will log to the prime-rl project with a random run name. The trainer run is suffixed with -trainer and the orchestrator run is suffixed with -orchestrator. You can specify which project and name to log to using the same flags as for SFT.
+uv run rl ... --wandb.project my-project --wandb.name my-run
+For the RL trainer, we support logging samples (e.g. prompt, completion, reward, advantage for selected rollouts) and distributions (e.g. reward, advantage, entropy distributions) as W&B tables using the wandb.log-extras subconfig. If W&B is setup, this is enabled by default and will log for the RL trainer and orchestrator every 10 steps.
+You can configure this on the trainer and orchestrator separately. For example, to only log samples on the orchestrator every 50 steps, but not distribution on either
+uv run rl  ... \
+  --no-trainer.wandb.log-extras.distributions \
+  --orchestrator.wandb.log-extras.interval 50
+
+Runs
+The Runs object is a singleton that manages multiple concurrent training runs within a single trainer process. It is the central coordination point for multi-run RL training, enabling a single trainer to serve multiple orchestrator experiments simultaneously with separate LoRA adapters, optimizers, and schedulers.
+​
+Overview
+When max_concurrent_runs > 1, the trainer can train multiple runs in parallel. Each run:
+Has its own LoRA adapter weights
+Has its own optimizer and scheduler
+Tracks its own training progress (step, tokens, samples)
+Loads its own orchestrator configuration
+Responsibility	Description
+Discovery	Scans for run_* directories and loads configs
+Mapping	Provides bidirectional run ID ↔ index mapping
+Progress	Tracks per-run training step, tokens, samples
+Synchronization	Keeps all ranks in sync via distributed store
+Hooks	Enables lazy initialization of per-run resources
+LoRA Management	Registers modules for multi-adapter parameter access
+State Access	Provides per-run parameters and state dicts
+
+Checkpointing
+Checkpointing is non-standard due to trainer/orchestrator separation and natural asynchrony.
+SFT+RL Trainer: Checkpoints FSDP model shard (using DCP), optimizer and scheduler state, and progress (training step, total samples, total tokens)
+Orchestrator: Checkpoints orchestrator progress (training step, total tokens, total samples, total problems)
+Inference: Inference is stateless. Upon restart, the orchestrator will reload the correct weights into the inference engine. No checkpointing is required.
+The default checkpoint directory is checkpoints and each checkpoint step will live in a step subdirectory, i.e. checkpoints/step_{step}.
+Checkpointing is configured with the config key --ckpt. One can specify the interval (--ckpt.interval), whether to save checkpoints asynchronoously (--ckpt.save-async), how many recent step checkpoints to keep on disk (--ckpt.keep-last), and keep checkpoints at every N steps permanently (--ckpt.keep-interval). By default, we do not checkpoint to save disk space.
+​
+SFT
+Let’s split the reverse text training SFT example, which does 40 steps by default, into two runs of 20 steps each.
+First, run the first 20 steps and append --ckpt flag will enable the default checkpoint configuration which will only write the final checkpoint to disk, but no intermediate checkpoints.
+uv run sft ... --max-steps 20 --ckpt
+Then, to resume the training from step 20, run the following command
+uv run sft ... --max-steps 40 --ckpt.resume-step 20
+​
+RL
+Similarly, let’s split the reverse text training RL example, which does 20 steps by default, into two runs of 10 steps each.
+First, start the inference server. It can stay running across restarts as the orchestrator will automatically send the right checkpoint to the inference server when resuming.
+uv run inference ...
+Then, run the first 20 steps and write the final checkpoint to disk
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --max-steps 10 \
+  --ckpt
+And finally, resume the training to do the remaining 10 steps
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --max-steps 20 \
+  --ckpt.resume-step 10
+This design enables efficient multi-tenant training where a single trainer can serve multiple experiments with independent adapter weights, optimizers, and learning rate schedules.
+
+
+Benchmarking
+We provide a convenient way to benchmark the performance, mainly measured in throughput and MFU, of the inference engine and trainer using the --bench flag. It will run each module in isolation for a few steps and log performance benchmark results in a rich table to the console.
+​
+SFT
+Benchmark on the default fake data configuration
+uv run sft ... --data.type fake --bench
+Benchmark with variable-length, instead of fixed-length, fake data to more closely simulate real data.
+uv run sft ... --data.type fake --data.length variable --bench
+Benchmark different batch configurations, i.e. the (micro) batch size and sequence length
+uv run sft ... --data.type fake --data.seq-len 4096 --data.batch-size 64 --data.micro-batch-size 2 --bench
+Benchmark against a real dataset
+uv run sft ... --data.name PrimeIntellect/Reverse-Text-SFT --bench
+Benchmark against a training configuration
+uv run sft @ path/to/config.toml --bench
+​
+RL
+​
+Trainer
+Benchmark on a fake data loader
+uv run trainer ... --data.fake --bench
+Benchmark different batch configurations, i.e. the (micro) batch size and sequence length
+uv run trainer ... --model.seq-len 4096 --data.fake.batch-size 64 --data.fake.micro-batch-size 2 --bench
+Note, that it is not yet possible to benchmark the RL trainer against real data when benchmarking the RL trainer in isolation.
+​
+Inference
+To benchmark the inference engine in isolation, start the inference server with the correct configuration file and run the orchestrator with the --bench flag.
+uv run inference @ path/to/config.toml
+uv run orchestrator @ path/to/config.toml --bench
+Note, that it is not yet possible to benchmark the inference engine against fake data.
+​
+Trainer + Inference
+To benchmark the full RL training, you can add the --bench flag to your RL entrypoint. This will benchmark the RL trainer against fake data and the inference engine against real data from the orchestrator.
+uv run rl   \
+  --trainer @ path/to/train.toml  \
+  --orchestrator @ path/to/orch.toml \
+  --inference @ path/to/infer.toml \
+  --bench
+
+
+Deployment
+You can deploy PRIME-RL on a single GPU and larger multi-node clusters.
+​
+SFT
+​
+Single-GPU
+For training on a single GPU, no communication orchestration is required and you can choose whether to start your trainer using our trainer entrypoint or using torchrun.
+To start with our sft entrypoint
+uv run sft ...
+To do the same thing, but using torchrun
+uv run torchrun src/prime_rl/trainer/sft/train.py ...
+​
+Multi-GPU
+For training on multiple GPUs, use torchrun with the --nproc-per-node flag.
+uv run torchrun \
+  --local-rank-filter 0 \
+  --nproc-per-node 8 \
+  src/prime_rl/trainer/sft/train.py ...
+The --local-rank-filter flag is used to only log the logs from the master rank, as detailed in logs.
+​
+Multi-Node
+For training on multiple nodes, use torchrun with the --nnodes, --node-rank, and --rdzv-endpoint flags.
+First, decide which node will be your head node and find a reachable private IP address for it. If your nodes are not colocated, you will likely need to setup VPN (e.g. Tailscale) for the nodes to reach each other.
+(Skip this step if the default network interface is sufficient.) Make sure to set the network interface for GLOO and NCCL to one that allows all nodes to reach each other.
+# On both nodes
+export GLOO_SOCKET_IFNAME=...
+export NCCL_SOCKET_IFNAME=...
+Then, configure the rendezvous endpoint to allow the nodes to find each other. Here, MASTER_ADDR is the private IP address of the head node and MASTER_PORT is a free port on the head node, typically port 29500 for torchrun.
+# On both nodes
+export MASTER_ADDR=...
+export MASTER_PORT=...
+Then, on the head node, run
+# On node 0
+uv run torchrun \
+  --nnodes 2 \
+  --node-rank 0 \
+  --rdzv-endpoint=$MASTER_ADDR:$MASTER_PORT \
+  --local-rank-filter 0 \
+  --nproc-per-node 8 \
+  src/prime_rl/trainer/sft/train.py ...
+And on the second node, run
+# On node 1
+uv run torchrun \
+  --nnodes 2 \
+  --node-rank 1 \
+  --rdzv-endpoint=$MASTER_ADDR:$MASTER_PORT \
+  --local-rank-filter 0 \
+  --nproc-per-node 8 \
+  src/prime_rl/trainer/sft/train.py ...
+​
+SLURM
+TBD.
+​
+Inference
+We rely on vLLMs multi-node deployment primitives and load balancing for multi-node deployments. Currently, vLLM supports multi-node data parallel deployment (docs).
+First, decide which node will be your head node and find a reachable private IP address for it. If your nodes are not colocated, you will likely need to setup VPN (e.g. Tailscale) for the nodes to reach each other.
+(Skip this step if the default network interface is sufficient.) Make sure to set the network interface for GLOO and NCCL to one that allows all nodes to reach each other.
+# On both nodes
+export GLOO_SOCKET_IFNAME=...
+export NCCL_SOCKET_IFNAME=...
+Then, configure the data parallel address as the private IP address of the head node.
+# On both nodes
+export DATA_PARALLEL_ADDRESS=...
+export DATA_PARALLEL_RPC_PORT=...
+To run TP=4 and DP=4 with DP ranks 0 and 1 on the head node and DP ranks 2 and 3 on the second node, run
+# On node 0
+uv run inference \
+	--data-parallel-size 4 \
+	--tensor-parallel-size 4 \
+	--data-parallel-size-local 2 \
+	--data-parallel-address $DATA_PARALLEL_ADDRESS \
+	--data-parallel-rpc-port $DATA_PARALLEL_RPC_PORT
+# On node 1
+uv run inference \
+	--data-parallel-size 4 \
+	--tensor-parallel-size 4 \
+	--data-parallel-size-local 2 \
+	--data-parallel-address $DATA_PARALLEL_ADDRESS \
+	--data-parallel-rpc-port $DATA_PARALLEL_RPC_PORT \
+	--data-parallel-start-rank 2 \
+	--headless
+​
+RL
+​
+Single-GPU Training
+If you only have access to a single GPU, you may still be able to run small RL experiments. To do so, configure your inference server to use only a fraction of the available memory to leave some space for the trainer.
+For example, to run an RL training on a single GPU while using 50% of the available memory for the inference server, run
+bash scripts/tmux.sh
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --inference @ path/to/infer.toml \
+  --trainer-gpu-ids 0 \
+  --inference-gpu-ids 0 \
+  --inference.gpu-memory-utilization 0.5
+Make sure to tune the --gpu-memory-utilization value such that you have enough GPU memory for the RL trainer.
+You can also set this up by starting each submodule manually.
+# Run this in the `Inference` pane
+uv run inference @ path/to/infer.toml --gpu-memory-utilization 0.5
+# Run this in the `Orchestrator` pane
+uv run orchestrator @ path/to/orch.toml
+# Run this in the `Trainer` pane
+uv run trainer @ path/to/train.toml
+​
+Multi-GPU Training
+For single-node training, we recommend using the rl entrypoint to conveniently start all components, i.e. the inference server, the orchestrator, and the trainer.
+By default, the inference server starts on GPU ID 0 and the trainer on GPU ID 1.
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --inference @ path/to/infer.toml \
+You can configure to GPU IDs to use for the inference server and the trainer. For example, to run the inference server on GPUs IDs 0-5 with data parallelism and the trainer on GPUs IDs 6-7
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --inference @ path/to/infer.toml \
+  --inference-gpu-ids 0,1,2,3,4,5 \
+  --trainer-gpu-ids 6,7 \
+  --inference.parallel.dp 6
+​
+Parallel Experiments
+For quick ablations, it can be more efficient to parallelize experiments within a node (e.g. split your GPUs to run two experiments in parallel). For example, if you have access to 4 GPUs and your experiment fits on 2 GPUs, you can parallelize two experiments as follows:
+Start the first experiment in a tmux session exp1 with outputs directory outputs1. Specify it both in the tmux script, as well as in the start command (will use the first 2 GPUs)
+bash scripts/tmux.sh -s exp1 -o outputs1
+# Run this in the `Trainer` pane
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --inference @ path/to/infer.toml \
+  --output-dir outputs1
+For the second experiment, start a second tmux session named exp2 with outputs directory outputs2. In addition, specify a new server port for the inference engine and orchestrator (will use the last 2 GPUs)
+bash scripts/tmux.sh -s exp-2 -o outputs2
+# Run this in the `Trainer` pane
+uv run rl \
+  --trainer @ path/to/train.toml \
+  --orchestrator @ path/to/orch.toml \
+  --inference @ path/to/infer.toml \
+  --inference-gpu-ids 2 \
+  --trainer-gpu-ids 3 \
+  --inference.server.port 8001 \
+  --orchestrator.client.base-url http://localhost:8001/v1 \
+  --output-dir outputs2
+​
+Multi-Node Training
+We currently require shared file system for multi-node RL training.
+To faciliate multi-node RL training, ensure that all nodes have access to a shared file system and that the node that will run the inference server is reachable from the orchestrator via a private or public IP address. Then, set the following environment variables on all nodes:
+# On all nodes
+export OUTPUT_DIR=...               # Path to directory in shared file system
+export INFERENCE_SERVER_IP=...      # Reachable IP address of the inference node
+export INFERENCE_SERVER_API_KEY=... # API key for the inference server
+Then, start the inference server on one node.
+# On one node
+uv run inference ... \
+    --api-key $INFERENCE_SERVER_API_KEY --parallel ...
+Then, start a single orchestrator
+# On either node
+uv run orchestrator ... \
+    --client.base-url http://$INFERENCE_SERVER_IP:8000/v1 \
+    --client.api-key-var INFERENCE_SERVER_API_KEY \
+    --output-dir $OUTPUT_DIR
+Finally, start the trainer on one as described in the Trainer section.
+# On other node
+uv run torchrun \
+    --nproc-per-node 8 \
+    --local-rank-filter 0 \
+    src/prime_rl/trainer/rl/train.py ... \
+    --output-dir $OUTPUT_DIR
+Of course, you can further scale up the number of nodes used by the trainer and inference server, as described in the sections above. However, make sure that there is only a single orchestrator instance.
+​
+SLURM
+TBD.
+​
+Kubernetes
+For deployments on Kubernetes clusters, PRIME-RL provides a Helm chart that manages the entire training infrastructure including orchestrator, trainer, and inference components with automatic pod scheduling, GPU allocation, and shared storage.
+See the Kubernetes deployment guide for complete documentation including:
+Prerequisites and setup
+Quick start examples
+Component architecture
+Scaling and distributed training
+Configuration options
+Troubleshooting
+
+Troubleshooting
+My API keeps timing out.
+We already set much larger timeout limits for the API clients that we use for training and evals. If you still encounter API timeout or connection errors, then this may be caused by your OS limiting the number of open file descriptors. Try increasing the maximum number of open files with
+ulimit -n 32000
+I’m getting CUDA out of memory errors.
+Assuming this is happening on the RL or SFT trainer, you can try the following:
+Use full activation checkpointing (--model.ac)
+Reduce the the micro batch size (--data.micro-batch-size) and sequence length (--data.seq-len)
+(Experimental) Use context parallelism with --model.cp
+I cannot pass my TOML config file
+Check that you did leave a whitespace between the @ and the config file (e.g. uv run ... @ path/to/config.toml instead of uv run ... @path/to/config.toml). Also, make sure that your TOML config matches the configuration schema. If not, the Pydantic error message (which arguably is quite ugly) will hopefully point you in the right direction.

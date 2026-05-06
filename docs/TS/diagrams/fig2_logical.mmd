@@ -1,0 +1,15 @@
+graph LR
+    subgraph "Конвейер обработки"
+        OCR[OCR] --> SEG[Сегментация]
+        SEG --> CLS[Классификация]
+        SEG --> GEO[Геотех. параметры]
+        SEG --> VLM_eval[VLM-оценка]
+        CLS & GEO & VLM_eval --> VLM_gen[VLM — генерация<br/>описания]
+    end
+    VLM_gen --> POST["Постинференс:<br/>визуализация глубин"]
+    IMG[Фото керна] --> OCR
+    VLM_gen --> EKH["ЭКХ<br/>(описания, параметры,<br/>маски, метаданные)"]
+    POST --> EKH
+
+    style POST fill:#e8f4fd,stroke:#1976d2,stroke-width:2px
+    style EKH fill:#e8f5e9,stroke:#388e3c,stroke-width:2px

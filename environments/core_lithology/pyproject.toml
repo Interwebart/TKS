@@ -1,0 +1,23 @@
+[project]
+name = "core-lithology"
+description = "Environment для обучения VLM описанию литологии керна месторождения Жосабай"
+tags = ["vlm", "geology", "lithology", "train", "eval"]
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "verifiers>=0.1.9.post3",
+    "anthropic>=0.40.0",
+    "Pillow>=10.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+include = ["core_lithology.py", "pyproject.toml"]
+
+[tool.verifiers.eval]
+num_examples = 10
+rollouts_per_example = 1

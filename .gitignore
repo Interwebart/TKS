@@ -1,0 +1,96 @@
+# ====== Python ======
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+wheels/
+
+# ====== Virtual envs ======
+venv/
+venv_*/
+env/
+.venv/
+.env
+.env.*
+!.env.example
+
+# ====== Node / frontend ======
+node_modules/
+dist/
+.vite/
+.cache/
+*.log
+npm-debug.log*
+
+# ====== IDE / editor ======
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ====== ML artifacts ======
+# Model weights — host on HF/MinIO, not git
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.ckpt
+*.gguf
+*.onnx
+
+# Training outputs
+runs/
+training/
+wandb/
+outputs/
+./outputs
+./environments/*/outputs
+checkpoints/
+lightning_logs/
+mlruns/
+
+# HuggingFace cache (giant)
+Qwen3-VL/
+.cache/
+
+# Cloned frameworks (separate repos)
+prime-rl/
+ms-swift/
+vendor/
+
+# ====== Datasets (private customer data) ======
+dataset/
+
+# Pre-generated sample images in demos (real customer cores)
+apps/*/frontend/public/samples/
+demos/combined_analysis/
+
+# ====== Reports / exports (private data) ======
+reports/*.xlsx
+reports/*.zip
+reports/ZHS_*/
+docs/report/
+docs/**/*.xlsx
+
+# ====== Docs (per request: skip large binary specs) ======
+docs/**/*.docx
+docs/**/*.pdf
+docs/comments1/
+
+# ====== Logs / runtime ======
+logs/
+*.log
+.gradio/
+
+# ====== Misc ======
+.python-version
+*.bak
+*.tmp
